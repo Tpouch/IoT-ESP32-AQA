@@ -218,7 +218,7 @@ Le serveur glisse les commandes en attente dans la réponse de `/status` ou de
 | `type` | `params` | Effet et acks |
 |---|---|---|
 | `status` | — | Envoie un `/status` tout de suite. Ack `completed`. |
-| `config` | objet `{ "nom": nombre, … }` non vide | Fusionné dans les paramètres (NVS, survit au reboot), renvoyé dans `status.parameters`. Ack `completed`, ou `failed` si `params` est vide. *Le firmware actuel les stocke seulement, aucune logique ne les lit encore.* |
+| `config` | objet `{ "nom": nombre, … }` non vide | Fusionné dans les paramètres (NVS, survit au reboot), renvoyé dans `status.parameters`. Ack `completed`, ou `failed` si `params` est vide. Pris en compte à la trame suivante (≤ 15 s). Paramètres lus par le firmware (≥ 2.2.0) : `temp_offset` (°C, −20 à 20, défaut 0), ajouté à chaque mesure de température, l'humidité étant recalculée au même point de rosée (corrige l'échauffement d'un boîtier fermé) ; `sound_enabled` (0 ou 1, défaut 1), `0` arrête l'échantillonnage du micro et `snd` passe à `null`. Les autres clés sont stockées sans effet. |
 | `geohash` | `{ "geohash": "u09tv" }` (1–12 caractères) | Change la position envoyée avec les trames (NVS). Ack `completed` / `failed`. |
 | `restart` | — | Ack `completed` (`"rebooting"`), puis reboot ~1,5 s après. Le prochain `/status` aura `boot_count` +1. |
 | `ota` | `{ "url": "...", "signature_url": "...", "version": "2.0.1" }` | Mise à jour signée, voir §3.2. |

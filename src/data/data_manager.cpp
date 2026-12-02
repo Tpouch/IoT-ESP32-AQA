@@ -1,5 +1,7 @@
 #include "data_manager.h"
+#include "compensation.h"
 #include "network/network_manager.h"
+#include "utils/runtime_config.h"
 #include "utils/task_manager.h"
 
 #include <time.h>
@@ -20,7 +22,31 @@ void DataManager::init(HAL& halInstance, Scheduler& taskRunner, FrameQueue& fram
     hal = &halInstance;
     scheduler = &taskRunner;
     queue = &frameQueue;
+    loadParameters();
     setupTasks();
+}
+
+// Reads the "config" parameters this module uses (docs/api.md). Called at boot
+// and once per frame, so a change sent from the server applies within 15 s.
+void DataManager::loadParameters() {
+    RuntimeConfig& rc = RuntimeConfig::getInstance();
+
+    float offset = 0.0f;
+    rc.getParameter(PARAM_TEMP_OFFSET, &offset);
+    offset = compensation::clampOffset(offset);
+    if (offset != tempOffset) {
+        LOG_I("temperature offset: %+.1f C", offset);
+        tempOffset = offset;
+    }
+
+    float sound = 1.0f;
+    rc.getParameter(PARAM_SOUND_ENABLED, &sound);
+    bool enabled = sound != 0.0f;
+    if (enabled != soundEnabled) {
+        LOG_I("sound sensor %s", enabled ? "enabled" : "stopped from the server");
+        soundEnabled = enabled;
+        soundSamples.clear();
+    }
 }
 
 void DataManager::setupTasks() {
@@ -45,6 +71,7 @@ void DataManager::loop() {
 // Static task callbacks
 void DataManager::soundSampleCallback() {
     if (instance && instance->hal) {
+        if (!instance->soundEnabled) return;
         if (instance->hal->isSensorInitialized(SENSOR_SOUND)) {
             unsigned int peakToPeak;
             if (instance->hal->getSoundSensor().readWithRetry(peakToPeak, 3, 200)) {
@@ -105,12 +132,19 @@ void DataManager::htSampleCallback() {
         if (instance->hal->isSensorInitialized(SENSOR_TEMPERATURE)) {
             float temp, humidity;
             if (instance->hal->getTemperatureSensor().readWithRetry(temp, humidity, 3, 200)) {
+                float rawTemp = temp, rawHumidity = humidity;
+                compensation::apply(instance->tempOffset, temp, humidity);
                 // Keep the precision the sensor gives: truncating to an integer
                 // loses 0.1 C and 0.1 %RH on every frame.
                 instance->temperature = temp;
                 instance->humidity = humidity;
                 instance->haveHumTemp = true;
-                LOG_D("Temperature: %.1f°C, Humidity: %.1f%%", temp, humidity);
+                if (instance->tempOffset != 0.0f) {
+                    LOG_D("Temperature: %.1f°C (raw %.1f), Humidity: %.1f%% (raw %.1f)",
+                          temp, rawTemp, humidity, rawHumidity);
+                } else {
+                    LOG_D("Temperature: %.1f°C, Humidity: %.1f%%", temp, humidity);
+                }
             } else {
                 LOG_W("Temperature sensor read failed after retries");
             }
@@ -137,7 +171,9 @@ bool DataManager::takeAverage(std::vector<unsigned int>& samples, uint16_t& out)
 void DataManager::createDataFrame() {
     // Sound, PM and CO2 are means over the 15 s window; temperature and
     // humidity are the latest reading (one sample per window). A sensor with
-    // no sample in the window is sent as null, never as 0.
+    // no sample in the window is sent as null, never as 0. A sound sensor
+    // stopped from the server has no samples, so "snd" is null.
+    loadParameters();
     Frame frame;
     frame.capturedAtMs = millis();
     if (NetworkManager::timeSynced()) {

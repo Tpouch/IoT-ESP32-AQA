@@ -38,6 +38,13 @@ private:
     // Mean of a sample window, then clears it. False when the window is empty.
     static bool takeAverage(std::vector<unsigned int>& samples, uint16_t& out);
     void createDataFrame();
+    void loadParameters();
+
+    // Parameters set with the "config" command (docs/api.md).
+    static constexpr const char* PARAM_TEMP_OFFSET = "temp_offset";      // C, added to readings
+    static constexpr const char* PARAM_SOUND_ENABLED = "sound_enabled";  // 0 stops the microphone
+    float tempOffset = 0.0f;
+    bool soundEnabled = true;
 
     // Data storage
     std::vector<unsigned int> soundSamples;
