@@ -12,6 +12,17 @@
 #include "env_secrets.h"
 #endif
 
+// What the .env provided, before the defaults below fill the gaps. A value
+// from .env is stored on the board (NVS) at boot; an image built without it,
+// such as the CI release (no .env, no secret), reuses the stored one. See
+// ConfigManager::init and docs/api.md §3.2.
+#ifdef API_URL
+#define API_URL_FROM_ENV 1
+#endif
+#ifdef DEVICE_TOKEN
+#define DEVICE_TOKEN_FROM_ENV 1
+#endif
+
 #ifndef WIFI_SSID
 #define WIFI_SSID "CHANGE_ME"
 #endif
@@ -53,6 +64,9 @@
 #define GEOHASH_DEFAULT "d347"
 #endif
 
-// Metadata carried in status payloads.
+// Metadata carried in status payloads. The release workflow overrides
+// FIRMWARE_VERSION with the version of the GitHub release it builds.
 #define HARDWARE_VERSION 14
-#define FIRMWARE_VERSION "2.2.0"
+#ifndef FIRMWARE_VERSION
+#define FIRMWARE_VERSION "2.3.0"
+#endif

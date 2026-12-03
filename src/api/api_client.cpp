@@ -105,6 +105,8 @@ bool ApiClient::sendStatus() {
     doc["boot_count"] = rc.getBootCount();
     doc["firmware_version"] = Config().getFirmwareVersion();
     doc["hardware_version"] = Config().getHardwareVersion();
+    // A stored DEVICE_TOKEN lets the server send this board a generic image.
+    doc["stored_credentials"] = Config().hasStoredToken();
     doc["ip"] = net.ip();
     doc["rssi"] = net.rssi();
     doc["ssid"] = WiFi.SSID();

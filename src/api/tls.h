@@ -3,15 +3,13 @@
 #include <WiFiClientSecure.h>
 
 #include "api/ca_roots.h"
-#include "utils/secrets.h"
+#include "utils/config_manager.h"
 
-// Trust anchors for every HTTPS request the node makes: API_CA_PEM from .env
-// (API_CA_FILE) when set, else the public roots Cloudflare issues from.
+// Trust anchors for every HTTPS request the node makes: the API CA from .env
+// (API_CA_FILE) or stored on the board by an earlier build with it, else the
+// public roots Cloudflare issues from.
 inline void configureTls(WiFiClientSecure& client) {
-#ifdef API_CA_PEM
-    client.setCACert(API_CA_PEM);
-#else
-    client.setCACert(API_CA_ROOTS);
-#endif
+    const char* ca = Config().getApiCaPem();
+    client.setCACert(ca[0] ? ca : API_CA_ROOTS);
     client.setHandshakeTimeout(10);  // seconds; see the budget in api_client.cpp
 }

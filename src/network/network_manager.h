@@ -20,7 +20,8 @@ struct WifiCreds {
     bool isEnterprise() const { return eapUser.length() > 0; }
 };
 
-// Wi-Fi association (network set remotely, then .env, then captive portal),
+// Wi-Fi association (network set remotely, then .env or the network stored
+// from an earlier .env build, then captive portal),
 // reconnection and NTP. The HTTPS API client lives in src/api/.
 class NetworkManager {
 public:
@@ -59,7 +60,11 @@ private:
 
     enum class State { JOINING, PORTAL, CONNECTED, OFFLINE };
 
+    // The .env network when the image has one, else the one an earlier build
+    // with .env stored on the board (a CI release image has none).
     static WifiCreds compiledCreds();
+    static WifiCreds envCreds();
+    void storeProvisioned();
     static WifiCreds activeCreds();
     static bool usable(const WifiCreds& c);
     void beginJoin(const WifiCreds& creds);           // returns at once
@@ -92,6 +97,9 @@ private:
     bool portalOpened = false;  // once per boot
 
     bool ntpStarted = false;
+
+    // WPA2-Enterprise CA (PEM) from .env or stored; empty = not verified.
+    String eapCaPem;
 
     static const unsigned long JOIN_TIMEOUT_MS = 15000;
     static const unsigned long RETRY_INTERVAL_MS = 30000;

@@ -88,6 +88,7 @@ Corps :
   "boot_count": 12,
   "firmware_version": "2.0.0",
   "hardware_version": 14,
+  "stored_credentials": true,
   "ip": "10.12.0.42",
   "rssi": -61,
   "ssid": "ASK4 WiFi",
@@ -106,6 +107,7 @@ Corps :
 | `uptime_s` | entier | Secondes depuis le démarrage |
 | `boot_count` | entier | Nombre de démarrages (NVS). S'il augmente, la carte a redémarré. |
 | `firmware_version`, `hardware_version` | chaîne, entier | Versions |
+| `stored_credentials` | booléen | *Firmware ≥ 2.3.0.* `true` si la carte a un `DEVICE_TOKEN` enregistré en NVS : elle peut recevoir une image générique (§3.2). Absent = `false`. |
 | `ip`, `rssi`, `ssid` | chaîne, entier (dBm), chaîne | Réseau. Au-dessous de −80 dBm, le lien est fragile. |
 | `geohash` | chaîne | Position actuelle (modifiable par commande) |
 | `free_heap` | entier | RAM libre en octets. Si elle baisse au fil des jours, il y a une fuite. |
@@ -244,7 +246,30 @@ pending ──(glissée dans une réponse)──▶ sent ──ack──▶ in_p
 
 ### 3.2 OTA
 
-1. Compile et signe :
+Deux sortes d'images, reconnaissables à une chaîne dans `firmware.bin` :
+
+- **générique** (`AQA_IMAGE_KIND:generic`) : compilée sans `DEVICE_TOKEN`,
+  par exemple par la release GitHub (`.github/workflows/release.yml`). Elle ne
+  contient aucun secret et utilise l'URL de l'API, le jeton, les CA et le Wi-Fi
+  **enregistrés sur la carte**. Elle convient à toutes les cartes, et à toute
+  instance du serveur ;
+- **provisionnée** (`AQA_IMAGE_KIND:provisioned`) : compilée avec un `.env`
+  qui contient `DEVICE_TOKEN`. Elle ne vaut que pour la carte de ce jeton.
+
+À chaque démarrage, une image ≥ 2.3.0 enregistre en NVS (espace `prov`) ce
+que son `.env` fournissait : `API_URL`, `DEVICE_TOKEN`, `API_CA_FILE`, le
+réseau Wi-Fi et `WIFI_EAP_CA_FILE`. Ce qui manque à l'image est relu depuis
+la NVS. Une carte doit donc tourner **une fois** une image ≥ 2.3.0 compilée
+avec son `.env` (flash USB, ou OTA d’une image provisionnée pour elle) avant d'accepter une image générique : c'est ce
+que signale `stored_credentials`. Le serveur refuse l'OTA d'une image
+générique tant que ce champ ne vaut pas `true`, sinon la carte démarrerait
+sans jeton, recevrait des 401 et ne pourrait plus être mise à jour à distance.
+
+Les images antérieures à 2.3.0 n'ont pas de marqueur et embarquent toujours
+leur `.env`.
+
+1. Récupère `aqa-firmware-X.Y.Z.bin` et `.sig` dans la release GitHub, ou
+   compile et signe toi-même :
    ```bash
    pio run -e ttgo-t7-v14-mini32
    tools/sign_firmware.sh       # → .pio/build/ttgo-t7-v14-mini32/firmware.sig

@@ -17,7 +17,7 @@ String NetworkManager::generateDeviceID() {
     return String(macStr);
 }
 
-WifiCreds NetworkManager::compiledCreds() {
+WifiCreds NetworkManager::envCreds() {
     WifiCreds c;
     c.ssid = WIFI_SSID;
     c.password = WIFI_PASSWORD;
@@ -25,6 +25,30 @@ WifiCreds NetworkManager::compiledCreds() {
     c.eapPassword = WIFI_EAP_PASSWORD;
     c.eapIdentity = WIFI_EAP_IDENTITY;
     return c;
+}
+
+WifiCreds NetworkManager::compiledCreds() {
+    WifiCreds env = envCreds();
+    if (usable(env)) return env;
+    WifiCreds stored;
+    if (RuntimeConfig::getInstance().getStoredWifi(stored) && usable(stored)) return stored;
+    return env;
+}
+
+void NetworkManager::storeProvisioned() {
+    RuntimeConfig& rc = RuntimeConfig::getInstance();
+    WifiCreds env = envCreds();
+    if (usable(env)) {
+        // This image was built with a .env network: it becomes the board's
+        // own, kept for images built without one (CI releases).
+        rc.setStoredWifi(env);
+#ifdef WIFI_EAP_CA_PEM
+        eapCaPem = WIFI_EAP_CA_PEM;
+#endif
+        if (!rc.setStored("eap_ca", eapCaPem)) LOG_E("could not store the EAP CA in NVS (too large?)");
+    } else {
+        eapCaPem = rc.getStored("eap_ca");
+    }
 }
 
 WifiCreds NetworkManager::activeCreds() {
@@ -47,12 +71,8 @@ void NetworkManager::beginJoin(const WifiCreds& c) {
     if (c.isEnterprise()) {
         // WPA2-Enterprise, PEAP outer tunnel, MSCHAPv2 inside (the IDF default).
         const char* identity = c.eapIdentity.length() ? c.eapIdentity.c_str() : c.eapUser.c_str();
-#ifdef WIFI_EAP_CA_PEM
-        const char* caPem = WIFI_EAP_CA_PEM;
-#else
-        const char* caPem = nullptr;
-        LOG_W("no WIFI_EAP_CA_FILE: the RADIUS server certificate is not verified");
-#endif
+        const char* caPem = eapCaPem.length() ? eapCaPem.c_str() : nullptr;
+        if (!caPem) LOG_W("no WIFI_EAP_CA_FILE: the RADIUS server certificate is not verified");
         LOG_I("connecting to SSID %s (WPA2-Enterprise PEAP, user %s)", c.ssid.c_str(), c.eapUser.c_str());
         WiFi.begin(c.ssid.c_str(), WPA2_AUTH_PEAP, identity, c.eapUser.c_str(), c.eapPassword.c_str(), caPem);
     } else {
@@ -152,9 +172,10 @@ void NetworkManager::initWiFi(int portalTimeout) {
         eventHooked = true;
     }
     WiFi.setAutoReconnect(true);
+    storeProvisioned();
     loadCandidates();
     if (!joinNextCandidate()) {
-        LOG_I("no WIFI_SSID in .env; using the config portal");
+        LOG_I("no WIFI_SSID in .env nor stored; using the config portal");
         startPortal();
     }
 }
