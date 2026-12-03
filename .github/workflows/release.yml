@@ -17,6 +17,10 @@
 #
 # Required secret: OTA_SIGNING_KEY = the content of private_key.pem made by
 # tools/gen_keys.sh (the half of src/public_key.h that signs).
+# Only main is signed and released (a manual run on another branch fails), and
+# the key lives in a job of its own that never runs the build. For a manual
+# approval on top, create a protected "release" environment and add
+# `environment: release` to the sign job.
 
 name: Firmware release
 
@@ -116,8 +120,9 @@ jobs:
             bump="${BASH_REMATCH[1]}"
           fi
 
-          # A PR only previews its version: the release is made when it is merged.
-          if [[ -n "$bump" && "$EVENT" != "pull_request" ]]; then
+          # A PR only previews its version: the release is made when it is
+          # merged. Only main is ever signed, also for a manual run.
+          if [[ -n "$bump" && "$EVENT" != "pull_request" && "$GITHUB_REF" == "refs/heads/main" ]]; then
             release=true
           else
             release=false
@@ -138,6 +143,11 @@ jobs:
           fi
           tag="${TAG_PREFIX}${version}"
 
+          if [[ "$EVENT" == "workflow_dispatch" && "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::releases are made from main only, not $GITHUB_REF"
+            exit 1
+          fi
+
           if [[ "$release" == true ]] && git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
             echo "::error::tag $tag already exists"
             exit 1
@@ -152,12 +162,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build${{ needs.version.outputs.release == 'true' && ' and sign' || '' }}
+    name: Build
     needs: version
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      RELEASE: ${{ needs.version.outputs.release }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
@@ -197,8 +206,43 @@ jobs:
             || { echo "::error::FIRMWARE_VERSION $VERSION not found in the image"; exit 1; }
           ls -l "$bin"
 
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir dist
+          build=".pio/build/$PIO_ENV"
+          cp "$build/firmware.bin" "dist/aqa-firmware-$VERSION.bin"
+          sha256sum dist/*
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aqa-firmware-${{ needs.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+  # Signs in its own job: the key never shares a runner with `pio run`,
+  # which executes the build scripts of third-party libraries. Main only.
+  sign:
+    name: Sign
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          sparse-checkout: |
+            src/public_key.h
+            tools/sign_firmware.sh
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: aqa-firmware-${{ needs.version.outputs.version }}
+          path: dist
+
       - name: Sign
-        if: env.RELEASE == 'true'
         env:
           OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
         run: |
@@ -210,6 +254,7 @@ jobs:
           umask 077
           key="$RUNNER_TEMP/private_key.pem"
           printf '%s\n' "$OTA_SIGNING_KEY" > "$key"
+          trap 'rm -f "$key"' EXIT
 
           # Boards verify with src/public_key.h: a signature from any other key
           # would be refused on every board, so stop here instead.
@@ -221,38 +266,28 @@ jobs:
             exit 1
           fi
 
-          PRIVATE_KEY="$key" tools/sign_firmware.sh
-          rm -f "$key"
-
-      - name: Package
-        run: |
-          set -euo pipefail
-          mkdir dist
-          build=".pio/build/$PIO_ENV"
-          cp "$build/firmware.bin" "dist/aqa-firmware-$VERSION.bin"
-          if [ "$RELEASE" = true ]; then
-            cp "$build/firmware.sig" "dist/aqa-firmware-$VERSION.sig"
-          fi
+          PRIVATE_KEY="$key" tools/sign_firmware.sh \
+            "dist/aqa-firmware-$VERSION.bin" "dist/aqa-firmware-$VERSION.sig"
           (cd dist && sha256sum * > SHA256SUMS)
           cat dist/SHA256SUMS
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: aqa-firmware-${{ needs.version.outputs.version }}
+          name: aqa-firmware-${{ needs.version.outputs.version }}-signed
           path: dist/
           if-no-files-found: error
 
   release:
-    name: Release ${{ needs.version.outputs.tag }}
-    needs: [version, build]
-    if: needs.version.outputs.release == 'true'
+    name: Release
+    needs: [version, sign]
+    if: needs.version.outputs.release == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: aqa-firmware-${{ needs.version.outputs.version }}
+          name: aqa-firmware-${{ needs.version.outputs.version }}-signed
           path: dist
 
       - name: Create the release
