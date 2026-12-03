@@ -1,0 +1,286 @@
+# Builds the firmware on every push to main and every PR, and publishes a
+# GitHub release with the signed OTA image when the change is a release.
+#
+# Same convention as aqa-app's release.yml: the PR title (or, for a direct
+# push, the commit subject) decides the version bump from the last vX.Y.Z tag:
+#   release(major): ...  -> X+1.0.0
+#   release(minor): ...  -> X.Y+1.0
+#   release(patch): ...  -> X.Y.Z+1
+# Any other title (feat, fix, docs...) builds and checks the image, no release.
+# "Run workflow" in the Actions tab releases by hand with a chosen bump.
+#
+# The release image is GENERIC: built without .env, it holds no Wi-Fi password
+# and no DEVICE_TOKEN, and runs on the credentials stored on the board by an
+# earlier USB flash built with .env (firmware >= 2.3.0, docs/api.md §3.2).
+# That is what makes it safe to publish on a public repository, and usable by
+# any aqa-app instance.
+#
+# Required secret: OTA_SIGNING_KEY = the content of private_key.pem made by
+# tools/gen_keys.sh (the half of src/public_key.h that signs).
+
+name: Firmware release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+env:
+  PIO_ENV: ttgo-t7-v14-mini32
+  TAG_PREFIX: v
+  # Version the bump starts from while the repo has no vX.Y.Z tag yet (the
+  # last firmware released by hand), so the first release(minor) is 2.3.0.
+  INITIAL_VERSION: 2.2.0
+
+concurrency:
+  group: firmware-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # to find the PR a pushed merge commit came from
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      title: ${{ steps.version.outputs.title }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+
+      # On a push, a merged PR's title wins over the merge commit subject
+      # ("Merge pull request #12 from ...").
+      - name: Find the release title
+        id: title
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BUMP_INPUT: ${{ inputs.bump }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          HEAD_SUBJECT: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            workflow_dispatch)
+              title="release(${BUMP_INPUT}): manual release" ;;
+            pull_request)
+              title="$PR_TITLE" ;;
+            push)
+              title=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+                        --jq '[.[] | select(.merged_at != null)][0].title // empty' 2>/dev/null || true)
+              title=${title:-${HEAD_SUBJECT%%$'\n'*}} ;;
+          esac
+          echo "Title: $title"
+          {
+            echo "title<<EOF_TITLE"
+            echo "$title"
+            echo "EOF_TITLE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Compute the version
+        id: version
+        env:
+          TITLE: ${{ steps.title.outputs.title }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$INITIAL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::INITIAL_VERSION must be X.Y.Z, got: $INITIAL_VERSION"
+            exit 1
+          fi
+
+          last=$(git tag --list "${TAG_PREFIX}[0-9]*.[0-9]*.[0-9]*" --sort=-v:refname | head -n 1)
+          current=${last#"$TAG_PREFIX"}
+          current=${current:-$INITIAL_VERSION}
+          IFS=. read -r major minor patch <<< "$current"
+
+          bump=""
+          if [[ "$TITLE" =~ ^release\((major|minor|patch)\): ]]; then
+            bump="${BASH_REMATCH[1]}"
+          fi
+
+          # A PR only previews its version: the release is made when it is merged.
+          if [[ -n "$bump" && "$EVENT" != "pull_request" ]]; then
+            release=true
+          else
+            release=false
+          fi
+
+          case "$bump" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+          esac
+
+          if [[ -n "$bump" ]]; then
+            version="${major}.${minor}.${patch}"
+          else
+            # Not a release: a build-only version, still valid for aqa-app
+            # (letters, digits, . _ -, at most 32 characters).
+            version="${current}-dev.${GITHUB_SHA::7}"
+          fi
+          tag="${TAG_PREFIX}${version}"
+
+          if [[ "$release" == true ]] && git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::tag $tag already exists"
+            exit 1
+          fi
+
+          echo "Last tag: ${last:-none}, bump: ${bump:-none}, version: $version, release: $release"
+          {
+            echo "release=$release"
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "title=${TITLE#*: }"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build${{ needs.version.outputs.release == 'true' && ' and sign' || '' }}
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      RELEASE: ${{ needs.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      # No .env in the checkout: tools/load_env.py falls back to the defaults
+      # of src/utils/secrets.h, so the image carries no secret.
+      - name: Build
+        env:
+          PLATFORMIO_BUILD_FLAGS: -DFIRMWARE_VERSION=\"${{ needs.version.outputs.version }}\"
+        run: |
+          set -euo pipefail
+          test ! -e .env || { echo "::error::.env must not be in the repository"; exit 1; }
+          pio run -e "$PIO_ENV"
+
+      - name: Check the image
+        run: |
+          set -euo pipefail
+          bin=".pio/build/$PIO_ENV/firmware.bin"
+          # aqa-app only sends a generic image to boards that stored their token.
+          grep -q -a "AQA_IMAGE_KIND:generic" "$bin" \
+            || { echo "::error::the image is not generic (DEVICE_TOKEN set at build time?)"; exit 1; }
+          grep -q -a -F "$VERSION" "$bin" \
+            || { echo "::error::FIRMWARE_VERSION $VERSION not found in the image"; exit 1; }
+          ls -l "$bin"
+
+      - name: Sign
+        if: env.RELEASE == 'true'
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$OTA_SIGNING_KEY" ]; then
+            echo "::error::secret OTA_SIGNING_KEY is missing (Settings > Secrets and variables > Actions)"
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/private_key.pem"
+          printf '%s\n' "$OTA_SIGNING_KEY" > "$key"
+
+          # Boards verify with src/public_key.h: a signature from any other key
+          # would be refused on every board, so stop here instead.
+          openssl pkey -in "$key" -pubout -outform DER -out "$RUNNER_TEMP/from_secret.der"
+          grep -o '0x[0-9a-fA-F][0-9a-fA-F]' src/public_key.h | sed 's/^0x//' | tr -d '\n' \
+            | xxd -r -p > "$RUNNER_TEMP/embedded.der"
+          if ! cmp -s "$RUNNER_TEMP/from_secret.der" "$RUNNER_TEMP/embedded.der"; then
+            echo "::error::OTA_SIGNING_KEY does not match src/public_key.h"
+            exit 1
+          fi
+
+          PRIVATE_KEY="$key" tools/sign_firmware.sh
+          rm -f "$key"
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir dist
+          build=".pio/build/$PIO_ENV"
+          cp "$build/firmware.bin" "dist/aqa-firmware-$VERSION.bin"
+          if [ "$RELEASE" = true ]; then
+            cp "$build/firmware.sig" "dist/aqa-firmware-$VERSION.sig"
+          fi
+          (cd dist && sha256sum * > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aqa-firmware-${{ needs.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Release ${{ needs.version.outputs.tag }}
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: aqa-firmware-${{ needs.version.outputs.version }}
+          path: dist
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TITLE: ${{ needs.version.outputs.title }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<EOF
+          ## Mise à jour OTA depuis aqa-app
+
+          Dans **Firmware**, téléverse :
+          - version : \`$VERSION\`
+          - firmware : \`aqa-firmware-$VERSION.bin\`
+          - signature : \`aqa-firmware-$VERSION.sig\`
+
+          Puis envoie la commande OTA à la carte.
+
+          Image **générique** : elle ne contient ni Wi-Fi ni \`DEVICE_TOKEN\` et utilise
+          ceux enregistrés sur la carte. Une carte qui n'a jamais tourné un firmware
+          ≥ 2.3.0 compilé avec son \`.env\` doit d'abord être flashée une fois en USB
+          (aqa-app refuse l'OTA tant que la carte ne signale pas \`stored_credentials\`).
+          EOF
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG — $TITLE" \
+            --notes-file notes.md \
+            --generate-notes

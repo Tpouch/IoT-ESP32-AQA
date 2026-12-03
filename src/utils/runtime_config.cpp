@@ -10,6 +10,7 @@ const char* RuntimeConfig::KEY_BOOT_COUNT = "boot_count";
 const char* RuntimeConfig::KEY_PARAMS_JSON = "p";
 const char* RuntimeConfig::KEY_LAST_COMMAND = "last_cmd";
 const char* RuntimeConfig::NVS_WIFI = "wifi";
+const char* RuntimeConfig::NVS_STORED = "prov";
 
 void RuntimeConfig::begin() {
     incrementBootCount();
@@ -81,6 +82,42 @@ void RuntimeConfig::clearWifiOverride() {
     if (!prefs.begin(NVS_WIFI, false)) return;
     prefs.clear();
     prefs.end();
+}
+
+String RuntimeConfig::getStored(const char* key) const {
+    Preferences prefs;
+    if (!prefs.begin(NVS_STORED, true)) return String();
+    String v = prefs.isKey(key) ? prefs.getString(key, "") : String();
+    prefs.end();
+    return v;
+}
+
+bool RuntimeConfig::setStored(const char* key, const String& value) {
+    if (getStored(key) == value) return true;
+    Preferences prefs;
+    if (!prefs.begin(NVS_STORED, false)) return false;
+    // putString returns 0 on failure (e.g. a value over the NVS 4000-byte limit).
+    bool ok = value.length() == 0 ? prefs.remove(key) || !prefs.isKey(key)
+                                  : prefs.putString(key, value) > 0;
+    prefs.end();
+    return ok;
+}
+
+bool RuntimeConfig::getStoredWifi(WifiCreds& out) const {
+    out.ssid = getStored("ssid");
+    out.password = getStored("pass");
+    out.eapUser = getStored("eap_user");
+    out.eapPassword = getStored("eap_pass");
+    out.eapIdentity = getStored("eap_id");
+    return out.ssid.length() > 0;
+}
+
+void RuntimeConfig::setStoredWifi(const WifiCreds& c) {
+    setStored("ssid", c.ssid);
+    setStored("pass", c.password);
+    setStored("eap_user", c.eapUser);
+    setStored("eap_pass", c.eapPassword);
+    setStored("eap_id", c.eapIdentity);
 }
 
 bool RuntimeConfig::getParameter(const char* key, float* out) const {

@@ -28,6 +28,15 @@ public:
     void setWifiOverride(const WifiCreds& creds);
     void clearWifiOverride();
 
+    // Credentials provisioned by a build with .env (API URL, DEVICE_TOKEN,
+    // CA certificates, Wi-Fi), kept so that an image built without them (the
+    // CI release) keeps working after an OTA. Keys: api_url, token, api_ca,
+    // eap_ca. Writes only when the value changed: this runs at every boot.
+    String getStored(const char* key) const;
+    bool setStored(const char* key, const String& value);
+    bool getStoredWifi(WifiCreds& out) const;
+    void setStoredWifi(const WifiCreds& creds);
+
     // Parameters (float key-values from the "config" command)
     bool getParameter(const char* key, float* out) const;
     void setParameter(const char* key, float value);
@@ -51,4 +60,5 @@ private:
     static const char* KEY_PARAMS_JSON;
     static const char* KEY_LAST_COMMAND;
     static const char* NVS_WIFI;
+    static const char* NVS_STORED;
 };

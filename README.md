@@ -68,6 +68,28 @@ python3 tools/mock_api.py --token dev-token   # local reference server on :8000
 python3 tools/update_ca_roots.py              # refresh src/api/ca_roots.h
 ```
 
+## Releases (GitHub Actions)
+
+`.github/workflows/release.yml` builds the firmware on every PR and push to
+`main`. A PR titled (or a direct push whose subject is)
+`release(major|minor|patch): ...` publishes a GitHub release `vX.Y.Z`, bumped
+from the last tag, the same convention as aqa-app. The release holds
+`aqa-firmware-X.Y.Z.bin` and `.sig`, to upload in aqa-app's Firmware page
+and send by OTA. "Run workflow" in the Actions tab releases by hand.
+
+The release image is **generic**: built without `.env`, it holds no secret and
+runs on the API URL, token and Wi-Fi the board stored in NVS the last time it
+booted an image built with its `.env` (firmware ≥ 2.3.0). Each board must run such an
+image once (USB flash, or OTA of a provisioned image built for it) before it
+can take a generic one; aqa-app
+refuses until the board reports `stored_credentials: true`
+([docs/api.md §3.2](docs/api.md)).
+
+One-time setup: add the content of `private_key.pem` (from
+`tools/gen_keys.sh`) as the repository secret `OTA_SIGNING_KEY`. The workflow
+refuses to sign if it does not match `src/public_key.h`. `FIRMWARE_VERSION`
+in `src/utils/secrets.h` only names local builds; releases set their own.
+
 The stage-by-stage sections below describe the course ladder (v0.x/v1.0),
 which used MQTT.
 
