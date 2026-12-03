@@ -23,10 +23,15 @@ public:
     String getLastCommandId() const;
     void setLastCommandId(const char* id);
 
-    // Network set by the "wifi" command; takes precedence over .env at boot.
-    bool getWifiOverride(WifiCreds& out) const;
-    void setWifiOverride(const WifiCreds& creds);
-    void clearWifiOverride();
+    // Saved Wi-Fi networks (the "wifi" command and the captive portal), most
+    // recently used first. They are tried in that order before the .env one.
+    static const int MAX_WIFI_NETWORKS = 5;
+    int getWifiNetworks(WifiCreds* out, int max) const;  // returns the count
+    // Puts the network first (replacing a saved one with the same SSID);
+    // past MAX_WIFI_NETWORKS the least recently used is dropped.
+    void rememberWifi(const WifiCreds& creds);
+    bool forgetWifi(const String& ssid);  // false if it was not saved
+    void clearWifiNetworks();
 
     // Credentials provisioned by a build with .env (API URL, DEVICE_TOKEN,
     // CA certificates, Wi-Fi), kept so that an image built without them (the
@@ -61,4 +66,6 @@ private:
     static const char* KEY_LAST_COMMAND;
     static const char* NVS_WIFI;
     static const char* NVS_STORED;
+
+    void saveWifiNetworks(const WifiCreds* list, int count);
 };

@@ -110,6 +110,13 @@ bool ApiClient::sendStatus() {
     doc["ip"] = net.ip();
     doc["rssi"] = net.rssi();
     doc["ssid"] = WiFi.SSID();
+    {
+        // SSIDs only: passwords never leave the board.
+        WifiCreds saved[RuntimeConfig::MAX_WIFI_NETWORKS];
+        int n = rc.getWifiNetworks(saved, RuntimeConfig::MAX_WIFI_NETWORKS);
+        JsonArray ssids = doc["saved_ssids"].to<JsonArray>();
+        for (int i = 0; i < n; i++) ssids.add(saved[i].ssid);
+    }
     doc["geohash"] = rc.getGeohash();
     doc["free_heap"] = ESP.getFreeHeap();
 

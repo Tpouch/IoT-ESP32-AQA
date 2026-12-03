@@ -83,9 +83,26 @@ void runOta(const char* id, JsonObject params) {
     scheduleReboot();
 }
 
-// {"reset": true} | {"ssid", "password"} | {"ssid", "eap_username", "eap_password", "eap_identity"?}
+// {"reset": true} | {"forget": "ssid"}
+// | {"ssid", "password", "save_only"?} | {"ssid", "eap_username", "eap_password", "eap_identity"?, "save_only"?}
 void runWifi(const char* id, JsonObject params) {
+    RuntimeConfig& rc = RuntimeConfig::getInstance();
+    const char* forget = params["forget"] | "";
+    if (*forget) {
+        if (!rc.forgetWifi(forget)) {
+            ack(id, "failed", (String(forget) + " is not saved").c_str());
+            return;
+        }
+        LOG_I("forgot Wi-Fi network %s", forget);
+        String detail = String("forgot ") + forget;
+        if (WiFi.SSID() == forget) detail += "; still connected to it until the next reconnection";
+        ack(id, "completed", detail.c_str());
+        ApiClient::getInstance().requestStatus();  // report the new list
+        return;
+    }
+
     bool reset = params["reset"] | false;
+    bool saveOnly = params["save_only"] | false;
     WifiCreds creds;
     if (!reset) {
         creds.ssid = params["ssid"] | "";
@@ -103,9 +120,19 @@ void runWifi(const char* id, JsonObject params) {
         }
     }
 
+    if (saveOnly && !reset) {
+        // For a network out of range now (the next place the board goes):
+        // stored without trying it, it is tried at the next (re)connection.
+        rc.rememberWifi(creds);
+        LOG_I("saved Wi-Fi network %s without joining it", creds.ssid.c_str());
+        ack(id, "completed", (String("saved ") + creds.ssid + " (not tried)").c_str());
+        ApiClient::getInstance().requestStatus();
+        return;
+    }
+
     // Tell the server before dropping the link; the outcome is acked once
     // the board is back online, on the new network or on the previous one.
-    ack(id, "in_progress", reset ? "back to the .env network" : "joining new network", 0);
+    ack(id, "in_progress", reset ? "forgetting saved networks, back to the .env one" : "joining new network", 0);
     ApiClient::getInstance().releaseConnection();
 
     String error;

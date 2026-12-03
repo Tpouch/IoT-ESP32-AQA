@@ -51,12 +51,6 @@ void NetworkManager::storeProvisioned() {
     }
 }
 
-WifiCreds NetworkManager::activeCreds() {
-    WifiCreds c;
-    if (RuntimeConfig::getInstance().getWifiOverride(c)) return c;
-    return compiledCreds();
-}
-
 bool NetworkManager::usable(const WifiCreds& c) {
     return c.ssid.length() > 0 && c.ssid != "CHANGE_ME";
 }
@@ -94,17 +88,18 @@ bool NetworkManager::tryJoin(const WifiCreds& c, unsigned long timeoutMs) {
 }
 
 bool NetworkManager::switchNetwork(const WifiCreds* candidate, String& error) {
-    // candidate == nullptr: forget the remote network and go back to .env.
+    // candidate == nullptr: forget every saved network and go back to .env.
     // Blocking on purpose: the command must ack with the outcome.
-    WifiCreds previous = activeCreds();
+    WifiCreds previous = usable(current) ? current : compiledCreds();
     WifiCreds target = candidate ? *candidate : compiledCreds();
 
     if (tryJoin(target, SWITCH_TIMEOUT_MS)) {
         if (candidate) {
-            RuntimeConfig::getInstance().setWifiOverride(*candidate);
+            RuntimeConfig::getInstance().rememberWifi(*candidate);
         } else {
-            RuntimeConfig::getInstance().clearWifiOverride();
+            RuntimeConfig::getInstance().clearWifiNetworks();
         }
+        current = target;
         LOG_I("now on SSID %s ip=%s rssi=%d dBm", target.ssid.c_str(), ip().c_str(), (int)rssi());
         enter(State::CONNECTED);
         return true;
@@ -122,16 +117,19 @@ bool NetworkManager::switchNetwork(const WifiCreds* candidate, String& error) {
 }
 
 void NetworkManager::loadCandidates() {
-    candidateCount = 0;
     candidateIndex = 0;
-    WifiCreds remote;
-    if (RuntimeConfig::getInstance().getWifiOverride(remote) && usable(remote)) {
-        candidates[candidateCount++] = remote;
-    }
+    candidateCount = RuntimeConfig::getInstance().getWifiNetworks(
+        candidates, RuntimeConfig::MAX_WIFI_NETWORKS);
+    savedCount = candidateCount;
+
+    // The .env network last, unless it is also saved (its saved copy, with
+    // its place in the list, wins).
     WifiCreds compiled = compiledCreds();
-    if (usable(compiled)) {
-        candidates[candidateCount++] = compiled;
+    if (!usable(compiled)) return;
+    for (int i = 0; i < savedCount; i++) {
+        if (candidates[i].ssid == compiled.ssid) return;
     }
+    candidates[candidateCount++] = compiled;
 }
 
 bool NetworkManager::joinNextCandidate() {
@@ -188,12 +186,19 @@ void NetworkManager::loop() {
         if (state != State::CONNECTED) {
             if (state == State::PORTAL) {
                 // Keep what was typed in the portal: the next join wipes the
-                // driver's stored config, the remote-override slot survives.
+                // driver's stored config, the saved list survives.
                 WifiCreds typed;
                 typed.ssid = WiFi.SSID();
                 typed.password = WiFi.psk();
-                RuntimeConfig::getInstance().setWifiOverride(typed);
+                RuntimeConfig::getInstance().rememberWifi(typed);
+                current = typed;
                 closePortal();
+            } else if (state == State::JOINING) {
+                current = candidates[candidateIndex - 1];
+                // Put it first so the next boot tries it before the others.
+                if (candidateIndex - 1 > 0 && candidateIndex - 1 < savedCount) {
+                    RuntimeConfig::getInstance().rememberWifi(current);
+                }
             }
             LOG_I("WiFi connected ssid=%s ip=%s rssi=%d dBm",
                   WiFi.SSID().c_str(), ip().c_str(), (int)rssi());
@@ -212,6 +217,13 @@ void NetworkManager::loop() {
         break;
 
     case State::JOINING:
+        if (lastReason == WIFI_REASON_NO_AP_FOUND && elapsed >= NOT_FOUND_SKIP_MS &&
+            candidateIndex < candidateCount) {
+            LOG_I("SSID %s not in range; trying the next network",
+                  candidates[candidateIndex - 1].ssid.c_str());
+            joinNextCandidate();
+            break;
+        }
         if (elapsed < JOIN_TIMEOUT_MS) break;
         LOG_W("no answer from SSID %s after %lu s (last reason: %s)",
               candidates[candidateIndex - 1].ssid.c_str(), JOIN_TIMEOUT_MS / 1000,

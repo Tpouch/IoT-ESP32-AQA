@@ -68,5 +68,5 @@
 // FIRMWARE_VERSION with the version of the GitHub release it builds.
 #define HARDWARE_VERSION 14
 #ifndef FIRMWARE_VERSION
-#define FIRMWARE_VERSION "2.3.0"
+#define FIRMWARE_VERSION "2.4.0"
 #endif

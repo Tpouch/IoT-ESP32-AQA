@@ -50,34 +50,87 @@ void RuntimeConfig::setLastCommandId(const char* id) {
     prefs.end();
 }
 
-bool RuntimeConfig::getWifiOverride(WifiCreds& out) const {
+// NVS layout of namespace "wifi": "n" = count, then per slot i the keys
+// s<i> (ssid), p<i> (password), u<i> / e<i> / d<i> (EAP user, password,
+// identity). Firmware 2.1-2.3 kept a single network under ssid/pass/eap_*:
+// it is read as a one-entry list and rewritten in the new layout on the
+// next change.
+int RuntimeConfig::getWifiNetworks(WifiCreds* out, int max) const {
     Preferences prefs;
-    if (!prefs.begin(NVS_WIFI, true)) return false;
-    bool present = prefs.isKey("ssid");
-    if (present) {
-        out.ssid = prefs.getString("ssid", "");
-        out.password = prefs.getString("pass", "");
-        out.eapUser = prefs.getString("eap_user", "");
-        out.eapPassword = prefs.getString("eap_pass", "");
-        out.eapIdentity = prefs.getString("eap_id", "");
+    if (!prefs.begin(NVS_WIFI, true)) return 0;
+    int count = 0;
+    if (prefs.isKey("n")) {
+        int n = prefs.getUChar("n", 0);
+        char key[6];
+        for (int i = 0; i < n && count < max; i++) {
+            snprintf(key, sizeof(key), "s%d", i);
+            WifiCreds c;
+            c.ssid = prefs.getString(key, "");
+            if (c.ssid.length() == 0) continue;
+            snprintf(key, sizeof(key), "p%d", i); c.password = prefs.getString(key, "");
+            snprintf(key, sizeof(key), "u%d", i); c.eapUser = prefs.getString(key, "");
+            snprintf(key, sizeof(key), "e%d", i); c.eapPassword = prefs.getString(key, "");
+            snprintf(key, sizeof(key), "d%d", i); c.eapIdentity = prefs.getString(key, "");
+            out[count++] = c;
+        }
+    } else if (prefs.isKey("ssid") && max > 0) {
+        WifiCreds c;
+        c.ssid = prefs.getString("ssid", "");
+        c.password = prefs.getString("pass", "");
+        c.eapUser = prefs.getString("eap_user", "");
+        c.eapPassword = prefs.getString("eap_pass", "");
+        c.eapIdentity = prefs.getString("eap_id", "");
+        if (c.ssid.length() > 0) out[count++] = c;
     }
     prefs.end();
-    return present && out.ssid.length() > 0;
+    return count;
 }
 
-void RuntimeConfig::setWifiOverride(const WifiCreds& c) {
+void RuntimeConfig::saveWifiNetworks(const WifiCreds* list, int count) {
     Preferences prefs;
     if (!prefs.begin(NVS_WIFI, false)) return;
-    prefs.clear();
-    prefs.putString("ssid", c.ssid);
-    prefs.putString("pass", c.password);
-    prefs.putString("eap_user", c.eapUser);
-    prefs.putString("eap_pass", c.eapPassword);
-    prefs.putString("eap_id", c.eapIdentity);
+    prefs.clear();  // also drops the 2.1-2.3 single-network keys
+    char key[6];
+    for (int i = 0; i < count; i++) {
+        snprintf(key, sizeof(key), "s%d", i); prefs.putString(key, list[i].ssid);
+        snprintf(key, sizeof(key), "p%d", i); prefs.putString(key, list[i].password);
+        snprintf(key, sizeof(key), "u%d", i); prefs.putString(key, list[i].eapUser);
+        snprintf(key, sizeof(key), "e%d", i); prefs.putString(key, list[i].eapPassword);
+        snprintf(key, sizeof(key), "d%d", i); prefs.putString(key, list[i].eapIdentity);
+    }
+    prefs.putUChar("n", count);
     prefs.end();
 }
 
-void RuntimeConfig::clearWifiOverride() {
+void RuntimeConfig::rememberWifi(const WifiCreds& c) {
+    if (c.ssid.length() == 0) return;
+    WifiCreds saved[MAX_WIFI_NETWORKS];
+    int n = getWifiNetworks(saved, MAX_WIFI_NETWORKS);
+
+    WifiCreds list[MAX_WIFI_NETWORKS];
+    int count = 0;
+    list[count++] = c;
+    for (int i = 0; i < n && count < MAX_WIFI_NETWORKS; i++) {
+        if (saved[i].ssid != c.ssid) list[count++] = saved[i];
+    }
+    saveWifiNetworks(list, count);
+}
+
+bool RuntimeConfig::forgetWifi(const String& ssid) {
+    WifiCreds saved[MAX_WIFI_NETWORKS];
+    int n = getWifiNetworks(saved, MAX_WIFI_NETWORKS);
+
+    WifiCreds list[MAX_WIFI_NETWORKS];
+    int count = 0;
+    for (int i = 0; i < n; i++) {
+        if (saved[i].ssid != ssid) list[count++] = saved[i];
+    }
+    if (count == n) return false;
+    saveWifiNetworks(list, count);
+    return true;
+}
+
+void RuntimeConfig::clearWifiNetworks() {
     Preferences prefs;
     if (!prefs.begin(NVS_WIFI, false)) return;
     prefs.clear();
