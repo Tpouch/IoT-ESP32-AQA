@@ -1,6 +1,6 @@
 # API HTTPS du capteur AQA
 
-Contrat entre le firmware (≥ 2.0.0, commande `wifi` ≥ 2.1.0) et le serveur, par exemple
+Contrat entre le firmware (≥ 2.0.0, commande `wifi` ≥ 2.1.0, plusieurs réseaux enregistrés ≥ 2.4.0) et le serveur, par exemple
 `https://sensor.devgoblin.fr`. Tout ce que la carte envoie et tout ce qu'elle
 comprend est décrit ici. Les routes « app » de la fin sont des suggestions pour
 ton interface web : le firmware ne les appelle pas.
@@ -92,6 +92,7 @@ Corps :
   "ip": "10.12.0.42",
   "rssi": -61,
   "ssid": "ASK4 WiFi",
+  "saved_ssids": ["ASK4 WiFi", "Maison"],
   "geohash": "d347",
   "free_heap": 151240,
   "sensors": { "temperature": true, "co2": "MH-Z19", "pm": true, "sound": true },
@@ -109,6 +110,7 @@ Corps :
 | `firmware_version`, `hardware_version` | chaîne, entier | Versions |
 | `stored_credentials` | booléen | *Firmware ≥ 2.3.0.* `true` si la carte a un `DEVICE_TOKEN` enregistré en NVS : elle peut recevoir une image générique (§3.2). Absent = `false`. |
 | `ip`, `rssi`, `ssid` | chaîne, entier (dBm), chaîne | Réseau. Au-dessous de −80 dBm, le lien est fragile. |
+| `saved_ssids` | tableau de chaînes | *Firmware ≥ 2.4.0.* Réseaux enregistrés sur la carte (commande `wifi` ou portail), du plus récemment utilisé au plus ancien, 5 au plus. Le réseau du `.env` n'y figure pas. Jamais de mot de passe. |
 | `geohash` | chaîne | Position actuelle (modifiable par commande) |
 | `free_heap` | entier | RAM libre en octets. Si elle baisse au fil des jours, il y a une fuite. |
 | `sensors.temperature` / `pm` / `sound` | booléen | Capteur détecté au boot |
@@ -225,7 +227,7 @@ Le serveur glisse les commandes en attente dans la réponse de `/status` ou de
 | `restart` | — | Ack `completed` (`"rebooting"`), puis reboot ~1,5 s après. Le prochain `/status` aura `boot_count` +1. |
 | `ota` | `{ "url": "...", "signature_url": "...", "version": "2.0.1" }` | Mise à jour signée, voir §3.2. |
 | `rollback` | — | Redémarre sur l'image précédente si elle est valide. Ack `completed` puis reboot, ou `failed` (`"no valid previous image"`). |
-| `wifi` | `{ "ssid", "password" }` (WPA2, mot de passe vide = réseau ouvert), `{ "ssid", "eap_username", "eap_password", "eap_identity"? }` (PEAP), ou `{ "reset": true }` | *Firmware ≥ 2.1.0.* Ack `in_progress`, puis la carte essaie le réseau pendant 20 s. Si ça marche, il est enregistré (NVS) et prioritaire sur le `.env` aux démarrages suivants : ack `completed` (`"connected to X (-62 dBm)"`). Sinon, elle **revient sur le réseau précédent** et ack `failed`. `reset` oublie le réseau distant et reprend celui du `.env`. Le serveur doit effacer les mots de passe de sa base dès l'ack final, et ne jamais les renvoyer au navigateur. |
+| `wifi` | `{ "ssid", "password" }` (WPA2, mot de passe vide = réseau ouvert) ou `{ "ssid", "eap_username", "eap_password", "eap_identity"? }` (PEAP), avec `"save_only": true` en option ; `{ "forget": "SSID" }` ; ou `{ "reset": true }` | *Firmware ≥ 2.1.0, plusieurs réseaux ≥ 2.4.0.* Ack `in_progress`, puis la carte essaie le réseau pendant 20 s. Si ça marche, il est **ajouté** aux réseaux enregistrés (NVS, 5 au plus, le moins récemment utilisé saute au-delà) en tête de liste : ack `completed` (`"connected to X (-62 dBm)"`). Sinon, elle **revient sur le réseau précédent** et ack `failed`. Avec `save_only`, le réseau est enregistré sans être essayé (pour le prochain lieu de la carte) : ack `completed` (`"saved X (not tried)"`). `forget` retire un réseau de la liste (ack `failed` s'il n'y est pas) ; si la carte y est connectée, elle y reste jusqu'à la prochaine reconnexion. `reset` oublie tous les réseaux enregistrés et reprend celui du `.env`. Au démarrage et à chaque reconnexion, la carte essaie les réseaux enregistrés dans l'ordre de la liste, passe au suivant en ~2 s quand un SSID n'est pas à portée, puis le `.env`, puis le portail. Le serveur doit effacer les mots de passe de sa base dès l'ack final, et ne jamais les renvoyer au navigateur. |
 | autre | — | Ack `failed` (`"unknown command type"`). |
 
 ### 3.1 Cycle de vie conseillé côté serveur
